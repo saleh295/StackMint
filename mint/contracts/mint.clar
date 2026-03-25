@@ -70,6 +70,18 @@
   )
 )
 
+;; Single mint helper used by batch-mint (no recursion)
+(define-private (mint-one (recipient principal))
+  (let ((new-id (+ (var-get last-token-id) u1)))
+    (match (nft-mint? StackMint new-id recipient)
+      success (begin
+        (var-set last-token-id new-id)
+        (increment-wallet-count recipient)
+        (ok new-id))
+      err-code (err err-code))
+  )
+)
+
 ;; ============================================================
 ;; SIP-009 Read Functions
 ;; ============================================================
@@ -78,11 +90,11 @@
   (ok (var-get last-token-id))
 )
 
+;; Returns the base URI -- frontend appends /{token-id}.json
 (define-read-only (get-token-uri (token-id uint))
   (match (map-get? token-uri-override token-id)
     override-uri (ok (some override-uri))
-    (ok (some (concat (var-get base-uri)
-                      (concat (uint-to-ascii token-id) ".json"))))
+    (ok (some (var-get base-uri)))
   )
 )
 
@@ -133,7 +145,7 @@
 )
 
 ;; ============================================================
-;; Batch Mint (up to 5 at once)
+;; Batch Mint (up to 5 - unrolled, no recursion)
 ;; ============================================================
 
 (define-public (batch-mint (amount uint) (recipient principal))
@@ -142,6 +154,7 @@
       (wallet-count (get-wallet-mint-count recipient))
     )
     (asserts! (not (var-get contract-paused)) ERR-CONTRACT-PAUSED)
+    (asserts! (>= amount u1) ERR-MINT-LIMIT-REACHED)
     (asserts! (<= amount u5) ERR-MINT-LIMIT-REACHED)
     (asserts! (<= (+ wallet-count amount) MAX-MINT-PER-WALLET) ERR-MINT-LIMIT-REACHED)
     (asserts! (<= (+ (var-get last-token-id) amount) MAX-SUPPLY) ERR-MINT-LIMIT-REACHED)
@@ -151,20 +164,13 @@
       true
     )
 
-    (try! (mint-many amount recipient u0))
-    (ok (var-get last-token-id))
-  )
-)
+    (try! (mint-one recipient))
+    (if (>= amount u2) (try! (mint-one recipient)) (var-get last-token-id))
+    (if (>= amount u3) (try! (mint-one recipient)) (var-get last-token-id))
+    (if (>= amount u4) (try! (mint-one recipient)) (var-get last-token-id))
+    (if (>= amount u5) (try! (mint-one recipient)) (var-get last-token-id))
 
-(define-private (mint-many (remaining uint) (recipient principal) (minted uint))
-  (if (is-eq remaining u0)
-    (ok minted)
-    (let ((new-id (+ (var-get last-token-id) u1)))
-      (try! (nft-mint? StackMint new-id recipient))
-      (var-set last-token-id new-id)
-      (increment-wallet-count recipient)
-      (mint-many (- remaining u1) recipient (+ minted u1))
-    )
+    (ok (var-get last-token-id))
   )
 )
 
@@ -209,14 +215,30 @@
 ;; Read-Only Helpers (Frontend Utilities)
 ;; ============================================================
 
-(define-read-only (get-mint-price)      (ok MINT-PRICE))
-(define-read-only (get-max-supply)      (ok MAX-SUPPLY))
-(define-read-only (get-total-minted)    (ok (var-get last-token-id)))
-(define-read-only (get-max-mint-per-wallet) (ok MAX-MINT-PER-WALLET))
-(define-read-only (get-is-paused)       (ok (var-get contract-paused)))
+(define-read-only (get-mint-price)
+  (ok MINT-PRICE)
+)
+
+(define-read-only (get-max-supply)
+  (ok MAX-SUPPLY)
+)
+
+(define-read-only (get-total-minted)
+  (ok (var-get last-token-id))
+)
+
+(define-read-only (get-remaining-supply)
+  (ok (- MAX-SUPPLY (var-get last-token-id)))
+)
+
+(define-read-only (get-is-paused)
+  (ok (var-get contract-paused))
+)
+
 (define-read-only (get-wallet-minted (wallet principal))
   (ok (get-wallet-mint-count wallet))
 )
+
 (define-read-only (can-wallet-mint (wallet principal))
   (ok (and
     (not (var-get contract-paused))
